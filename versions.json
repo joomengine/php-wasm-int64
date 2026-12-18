@@ -16,18 +16,18 @@
   "php": [
     {
       "minor": "8.3",
-      "version": "8.3.37",
-      "commit": "ab4b18847bcc7bd11eaafb557ad8ba43410a4dc8"
+      "version": "8.3.38",
+      "commit": "f6fe56c38cca57485263e248f4d9b346869b14c0"
     },
     {
       "minor": "8.4",
-      "version": "8.4.28",
-      "commit": "6c4c8ecd1c66f2eaa7cadc893bb303a0cdf896c1"
+      "version": "8.4.29",
+      "commit": "7d70f887545452179c543abf44c97d643498f62d"
     },
     {
       "minor": "8.5",
-      "version": "8.5.13",
-      "commit": "46bcb661df53d9ded93fef239e15707bf7cea2e9"
+      "version": "8.5.14",
+      "commit": "190cfe4561e2cb241c255bb77e81eb51312faf2b"
     }
   ],
   "abi": {

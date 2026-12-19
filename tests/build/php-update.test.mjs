@@ -193,16 +193,95 @@ test('a source tag must contain the version advertised by the official feed', ()
   assert.equal(readFileSync(join(item.directory, 'versions.json'), 'utf8'), item.initial);
 });
 
-test('automation updates one draft and dispatches validation without publishing', () => {
+test('automation dispatches validation from the proposed commit without requiring a pull request', () => {
   const workflow = readFileSync(join(source, '.github/workflows/update-php.yml'), 'utf8');
   assert.match(workflow, /schedule:/);
   assert.match(workflow, /workflow_dispatch:/);
-  assert.match(workflow, /branch: maintenance\/php-stable-patches/);
-  assert.match(workflow, /add-paths: versions\.json/);
-  assert.match(workflow, /draft: always-true/);
+  assert.match(workflow, /UPDATE_BRANCH: maintenance\/php-stable-patches/);
+  assert.match(workflow, /run: bash \.github\/scripts\/propose-php\.sh/);
+  assert.match(workflow, /UPDATE_SHA: \$\{\{ steps\.proposal\.outputs\.sha \}\}/);
   assert.match(workflow, /head_sha="\$UPDATE_SHA"/);
   assert.match(workflow, /gh workflow run validate\.yml/);
-  assert.doesNotMatch(workflow, /gh release|git tag|gh pr merge/);
+  const proposal = readFileSync(join(source, '.github/scripts/propose-php.sh'), 'utf8');
+  assert.doesNotMatch(workflow + proposal, /pull-request-number|gh release|git tag|gh pr merge/);
+});
+
+test('a blocked draft still provides one stable, pins-only commit for validation', () => {
+  const directory = mkdtempSync(join(root, 'proposal-'));
+  const branch = 'maintenance/php-stable-patches';
+  const git = (...args) => execFileSync(realGit, args, { cwd: directory, encoding: 'utf8' }).trim();
+  const commit = () => git('-C', 'base', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-am', 'Fixture');
+  git('init', '--quiet', '--bare', '--initial-branch=main', 'origin.git');
+  git('init', '--quiet', '--initial-branch=main', 'base');
+  writeFileSync(join(directory, 'base/versions.json'), '{}\n');
+  writeFileSync(join(directory, 'base/VERSION'), '2.4.6\n');
+  git('-C', 'base', 'add', '.');
+  commit();
+  git('-C', 'base', 'push', '--quiet', '../origin.git', 'main');
+  writeFileSync(join(directory, 'gh'), `#!/bin/bash
+set -eu
+if [[ $1 == pr && $2 == ready ]]; then echo "$*" >> calls; exit 0; fi
+[[ $1 == api && $* == */pulls* ]] || exit 2
+if [[ $* == *GET* ]]; then
+  if [[ $SCENARIO == existing ]]; then printf '7\\ttrue\\n'; fi
+  if [[ $SCENARIO == refresh || $SCENARIO == ready ]]; then printf '7\\tfalse\\n'; fi
+  exit 0
+fi
+echo "$*" >> calls
+case $SCENARIO in
+  denied*) echo "gh: GitHub Actions is not permitted to create or approve pull requests. (HTTP 403)" >&2; exit 1 ;;
+  failure) echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
+  create) echo "https://github.com/$GITHUB_REPOSITORY/pull/7" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+  const remote = (...args) => git('--git-dir=origin.git', ...args);
+  let first;
+  const modes = ['denied', 'denied-retry', 'create', 'existing', 'ready', 'failure', 'refresh', 'unrelated'];
+  for (const [index, mode] of modes.entries()) {
+    const cwd = join(directory, mode);
+    if (mode === 'unrelated') {
+      writeFileSync(join(directory, 'base/VERSION'), '2.4.7\n');
+      commit();
+      git('-C', 'base', 'push', '--quiet', '../origin.git', `+HEAD:refs/heads/${branch}`);
+    }
+    git('clone', '--quiet', 'origin.git', cwd);
+    const update = structuredClone(pins);
+    if (mode === 'refresh') update.php[0].commit = 'b'.repeat(40);
+    writeFileSync(join(cwd, 'versions.json'), JSON.stringify(update) + '\n');
+    writeFileSync(join(cwd, 'VERSION'), 'unrelated change\n');
+    for (const name of ['outputs', 'summary', 'calls']) writeFileSync(join(cwd, name), '');
+    const result = spawnSync('bash', [join(source, '.github/scripts/propose-php.sh')], {
+      cwd, encoding: 'utf8', timeout: 10000,
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, BASH_ENV: '', HOME: cwd, SCENARIO: mode,
+        GIT_COMMITTER_DATE: `2026-01-0${index + 1}T00:00:00Z`, GH_TOKEN: 'fixture',
+        GITHUB_REPOSITORY: 'joomengine/php-wasm-int64', GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main', UPDATE_BRANCH: branch, RUNNER_TEMP: cwd,
+        GITHUB_OUTPUT: join(cwd, 'outputs'), GITHUB_STEP_SUMMARY: join(cwd, 'summary') },
+    });
+    assert.equal(result.status === 0, !['failure', 'unrelated'].includes(mode), result.stderr);
+    const sha = remote('rev-parse', branch);
+    if (mode === 'unrelated') {
+      assert.equal(sha, git('-C', 'base', 'rev-parse', 'HEAD'));
+      assert.match(result.stdout + result.stderr, /Refusing to overwrite/);
+      continue;
+    }
+    first ??= sha;
+    if (mode === 'refresh') assert.notEqual(sha, first);
+    else assert.equal(sha, first, 'identical pins must reuse the commit across runs');
+    assert.equal(remote('diff', '--name-only', 'main', sha), 'versions.json');
+    assert.deepEqual(JSON.parse(remote('show', `${sha}:versions.json`)), update);
+    const read = name => readFileSync(join(cwd, name), 'utf8').trim();
+    if (mode !== 'failure') assert.equal(read('outputs'), `sha=${sha}`);
+    if (mode === 'existing' || mode === 'ready') assert.equal(read('calls'), '');
+    else if (mode === 'refresh') assert.match(read('calls'), /pr ready 7 .*--undo/);
+    else assert.match(read('calls'), /draft=true/);
+    if (mode.startsWith('denied')) {
+      assert.match(result.stdout + result.stderr, /::warning/);
+      assert.match(read('summary'), /compare\/main\.\.\.maintenance\/php-stable-patches/);
+    }
+  }
 });
 
 test('validation dispatch retries a missing run, avoids duplicates, and rejects a moved branch', () => {

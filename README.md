@@ -16,9 +16,12 @@ WordPress runtime dependency.
 | 8.5 | Signed 64-bit PHP integers; wasm32 pointers |
 
 The daily update workflow checks [the official release feed](https://www.php.net/releases/active.php)
-for stable patches in these PHP lines. Compatible source updates are proposed in
-one draft pull request and receive the complete build and runtime validation.
-Updates remain reviewed changes; publication still requires a version tag.
+for stable patches in these PHP lines. It pushes verified source pins to
+`maintenance/php-stable-patches` and requests review in one draft pull request.
+If GitHub blocks Actions from opening pull requests, use the comparison link in
+the run summary to open the draft manually. The complete build and runtime
+validation runs on the proposed commit in either case. Review the checks before
+merging. Publication still requires a version tag.
 The exact PHP releases and source commits, Emscripten version, and builder image
 digest are in [versions.json](versions.json).
 Native-library revisions and archive checksums are in
